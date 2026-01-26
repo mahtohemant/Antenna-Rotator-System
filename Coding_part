@@ -1,0 +1,125 @@
+#include <WiFi.h>
+#include <WebServer.h>
+
+/* ---------------- WiFi Credentials ---------------- */
+const char* ssid = "YOUR_WIFI_NAME";
+const char* password = "YOUR_WIFI_PASSWORD";
+
+/* ---------------- TB6600 Pins ---------------- */
+#define STEP_PIN 18
+#define DIR_PIN  19
+#define ENA_PIN  21
+
+/* ---------------- Stepper Settings ---------------- */
+const int STEPS_PER_REV = 6400;   // 1.8° motor, 1/32 microstep
+int currentSteps = 0;
+
+/* Speed control (tuning parameters) */
+int startDelay = 1500;   // microseconds (slow start)
+int minDelay   = 500;    // microseconds (max speed)
+
+/* ---------------- Web Server ---------------- */
+WebServer server(80);
+
+/* ---------------- Web Page ---------------- */
+String webpage = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+<title>Antenna Rotator</title>
+<style>
+body { font-family: Arial; text-align: center; margin-top: 40px; }
+input { font-size: 20px; width: 120px; }
+button { font-size: 20px; padding: 6px 20px; }
+</style>
+</head>
+<body>
+<h2>ESP32 Antenna Rotator</h2>
+<p>Enter Angle (0–360)</p>
+<form action="/rotate">
+<input type="number" name="angle" min="0" max="360" required>
+<br><br>
+<button type="submit">Rotate</button>
+</form>
+</body>
+</html>
+)rawliteral";
+
+/* ---------------- Motor Control Function ---------------- */
+void rotateToAngle(float angle) {
+
+  int targetSteps = (angle / 360.0) * STEPS_PER_REV;
+  int stepDiff = targetSteps - currentSteps;
+
+  if (stepDiff == 0) return;
+
+  digitalWrite(DIR_PIN, stepDiff > 0 ? HIGH : LOW);
+  digitalWrite(ENA_PIN, LOW);   // Enable TB6600
+
+  int totalSteps = abs(stepDiff);
+
+  for (int i = 0; i < totalSteps; i++) {
+
+    // Acceleration & deceleration profile
+    int delayTime;
+    if (i < totalSteps / 3)
+      delayTime = map(i, 0, totalSteps / 3, startDelay, minDelay);
+    else if (i > 2 * totalSteps / 3)
+      delayTime = map(i, 2 * totalSteps / 3, totalSteps, minDelay, startDelay);
+    else
+      delayTime = minDelay;
+
+    digitalWrite(STEP_PIN, HIGH);
+    delayMicroseconds(delayTime);
+    digitalWrite(STEP_PIN, LOW);
+    delayMicroseconds(delayTime);
+  }
+
+  currentSteps = targetSteps;
+}
+
+/* ---------------- Web Handlers ---------------- */
+void handleRoot() {
+  server.send(200, "text/html", webpage);
+}
+
+void handleRotate() {
+  if (server.hasArg("angle")) {
+    float angle = server.arg("angle").toFloat();
+    rotateToAngle(angle);
+
+    server.send(200, "text/html",
+      "<h3>Rotated to " + String(angle) + "°</h3><a href='/'>Back</a>");
+  }
+}
+
+/* ---------------- Setup ---------------- */
+void setup() {
+  pinMode(STEP_PIN, OUTPUT);
+  pinMode(DIR_PIN, OUTPUT);
+  pinMode(ENA_PIN, OUTPUT);
+
+  digitalWrite(ENA_PIN, LOW);
+
+  Serial.begin(115200);
+
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nConnected");
+  Serial.print("ESP32 IP: ");
+  Serial.println(WiFi.localIP());
+
+  server.on("/", handleRoot);
+  server.on("/rotate", handleRotate);
+  server.begin();
+}
+
+/* ---------------- Loop ---------------- */
+void loop() {
+  server.handleClient();
+}
